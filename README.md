@@ -1,14 +1,73 @@
 # Scalable Plasma Biomarker Phenotyping for Alzheimer’s Disease
 
-# Overview
-This repository implements a scalable, reproducible framework for plasma biomarker phenotyping in the **Health and Retirement Study (HRS) 2016 Venous Blood Study**. It compares theory‑driven ATN classification with data‑driven phenotypes (k‑means, PCA, VAE) and evaluates cognitive and demographic correlates in a population‑representative cohort. The goal is to advance early detection and heterogeneity modeling in Alzheimer’s disease.
+Can a few blood tests sort older adults into meaningful Alzheimer's risk groups, and do data-driven groups agree with the standard ATN framework? This project tests that in **4,465 participants** of the Health and Retirement Study (HRS) 2016 Venous Blood Study.
 
-# Key Features
+## The problem
+
+Alzheimer's disease is usually staged with the ATN framework: amyloid (A), tau (T) and neurodegeneration (N), each marked positive or negative. That framework was built on PET scans and spinal fluid, which are expensive and invasive. Plasma tests for the same markers are cheap enough to use at population scale, but two questions remain open:
+
+- Do cutoffs set in clinic samples carry over to a national, population-representative cohort measured on a different assay?
+- If you let the data group people by their four plasma markers (Aβ42/40, pTau181, NfL, GFAP), do those groups match the ATN categories, or do they find something else?
+
+## What I built
+
+A single R Markdown pipeline (`AnalysisReport/analysis_report.Rmd`) that takes the HRS biomarker, cognition and tracker files and:
+
+1. **Classifies everyone into ATN profiles** with literature cutoffs, with a quartile-cutoff sensitivity analysis.
+2. **Tests each biomarker against dementia status**: logistic models adjusted for age, sex, race/ethnicity and education, compared with a covariates-only model, on the full sample and a 30% held-out test set.
+3. **Finds data-driven groups** with k-means (k chosen with the elbow method, silhouette and NbClust; stability checked on 50 bootstrap resamples and by bootstrap Jaccard), then compares them with ATN.
+4. **Learns a nonlinear representation** with a variational autoencoder (keras/TensorFlow) and compares it with PCA, UMAP and t-SNE.
+5. **Weights results to the US population** with the HRS survey design (`PVBSWGTR`, strata and clusters).
+
+## Screenshots
+
+**Biomarker distributions.** The four plasma markers on the log scale. Aβ42/40 has a very narrow range, so a small change in its cutoff moves many people between A+ and A−.
+
+![Distribution of the four plasma biomarkers](Figures/biomarker_violin_plot.png)
+
+**How many groups?** The 24 NbClust indices that gave an answer did not agree: 9 favoured 2 clusters, 6 favoured 6, and 5 favoured 4.
+
+![NbClust votes for the number of clusters](Figures/nbclust_recommendation.png)
+
+**The four k-means clusters** on the first two principal components (67% of the variance).
+
+![K-means clusters on the first two principal components](Figures/cluster_plot_pca.png)
+
+**ATN profiles against data-driven clusters.** Agreement is low (adjusted Rand index 0.119). Cluster 3 holds most people in nearly every ATN profile; only the T+/N+ profiles lean toward cluster 2. The plasma markers do not separate people along ATN lines.
+
+![Counts of each ATN profile in each cluster](Figures/atn_cluster_heatmap.png)
+
+## What broke + the fix
+
+A review of the code against its own outputs (December 2026) found these problems. The code is fixed; see the note on outputs below.
+
+- **The cluster profile table showed 0% female and 0% N+ in every cluster.** Two bugs: sex was compared as text (`GENDER == "Female"`) although HRS codes it 1/2, and a count column named `N` hid the ATN `N` column inside `summarise()`, so `mean(N == "N+")` compared a number to text. Fixed with a proper sex factor and a renamed count column.
+- **Race and sex entered the models as numbers.** The race code (1, 2, 7) was treated as continuous and Hispanic ethnicity was left out. The models now use sex and race/ethnicity (White, Black, Hispanic, other) factors.
+- **The ROC results could not show what a biomarker adds.** All models include age, sex, race and education, which predict dementia well on their own. The table now reports a covariates-only AUC and each biomarker's gain over it, with a DeLong test.
+- **Two cutoff citations were wrong,** and the Aβ42/40 cutoff (0.067) comes from a mass-spectrometry assay, while HRS used Quanterix Simoa. The sample median (about 0.065) falls below the cutoff, so 57% of participants are A+. This is now stated as a limitation.
+- **Two of the four clusters are small outlier groups.** Cluster 1 (51 people) has very high NfL, GFAP and pTau181; cluster 4 (14 people) has Aβ42/40 ratios around 0.35, against about 0.065 for everyone else, which look like measurement artifacts. Together they are about 1.5% of the sample. The high stability across bootstrap resamples (mean ARI 0.95) partly reflects how easy those outliers are to separate. Choosing k = 4 was a judgement call, since NbClust favoured 2 or 6; a rerun with outliers handled separately is the main open methods question.
+- **The sample flowchart listed the whole HRS cognition file (about 41,000 people) as a step.** It now counts only Venous Blood Study participants (4,539 → 4,465).
+- **The VAE was not reproducible** because TensorFlow's own random seed was not set. Fixed.
+- **Paths only worked on one computer.** The modular scripts pointed to `C:/Users/...`; everything now runs from the repository root.
+
+**Note on outputs.** The HRS data are restricted and I no longer have access, so the corrected code has not been rerun. The figures above do not depend on the fixes (clustering uses only the four biomarkers, and the ATN cutoffs did not change). These committed outputs come from the old code and should not be cited:
+
+- `Tables/table2_cluster_profiles.csv` (female and N+ percentages)
+- `Tables/roc_comparison.csv`, `Tables/test_set_performance.csv` and `Figures/roc_*.png` (old covariate coding, no covariates-only comparison)
+- `Tables/sample_flowchart.csv`
+- VAE outputs in `Results/` and `Models/` (unseeded run)
+- Files in `Tables/` and `Figures/` that the current report does not write, which are left over from earlier versions (for example `hosmer_lemeshow_results.csv`, `delong_auc_comparisons.csv`, `consort_flowchart.png`)
+
+Anyone with HRS access can regenerate every output with the steps under [Running the Pipeline](#running-the-pipeline).
+
+# Technical details
+
+## Key Features
 - ATN classification with literature-based cutoffs
 - Unsupervised clustering with stability diagnostics (NbClust, bootstrapped Jaccard)
 - Variational Autoencoder latent phenotyping
 - Survey‑weighted population inference (HRS complex design)
-- Full reproducibility with modular R scripts
+- One R Markdown report that runs end to end from the repository root
 - Comprehensive sensitivity analyses (cutoffs, k-selection, VAE architecture)
 
 **The workflow integrates:**
@@ -30,28 +89,24 @@ The pipeline is designed for **scientific transparency**, **scalability**, and *
 |---------------|-------------|
 | **AnalysisReport** | Full R Markdown pipeline (`analysis_report.Rmd`) documenting the entire workflow |
 | **Archive** | Full R pipelines (`Alzheimer’s Biomarker + ATN + VAE + Omics Pipeline.R`) |
-| **R_Folder** | Modular R scripts for each analysis stage (preprocessing, ATN, clustering, VAE, etc.) |
+| **R_Folder** | Early draft scripts, superseded by `analysis_report.Rmd` (they use median cutoffs and local file paths; see `R_Folder/README.md`) |
 | **Figures** | All exported plots (ROC curves, clustering diagnostics, VAE visualizations, UMAP/t‑SNE, etc.) |
 | **Results** | Saved models, latent spaces, training histories, and serialized analysis objects |
 | **Tables** | CSV outputs for all statistical tables and summaries |
 | **Data** | *(Empty)* - users must obtain HRS data through the official portal; raw HRS data are not included |
-| **utils.R** | Shared helper functions used across scripts |
 | **README.md** | Project documentation (this file) |
 
 # Running the Pipeline
-**Set working directory**
-setwd("path/to/repository")
 
-**Load utilities**
-source("utils.R")
+The whole analysis is one R Markdown file, `AnalysisReport/analysis_report.Rmd`.
 
-**Run individual modules**
-source("R_Folder/01_data_preparation.R")
-source("R_Folder/02_atn_classification.R")
-source("R_Folder/03_roc_analysis.R")
-source("R_Folder/04_clustering.R")
-source("R_Folder/05_vae_training.R")
-source("R_Folder/06_method_comparison.R")
+1. Put the three HRS files in `Data/`: `trk2020tr_r.sas7bdat`, `neurobiomarker_sithara.sas7bdat` and `cogimp9220a_r.sas7bdat` (see [Data/README](Data/README)).
+2. Install the packages listed under [Required R Packages](#required-r-packages).
+3. Knit the report from the repository root:
+   ```r
+   rmarkdown::render("AnalysisReport/analysis_report.Rmd")
+   ```
+   The report runs from the repository root and writes to `Tables/`, `Figures/` and `Results/`.
 
 **Expected Runtime:**
 - Data preparation: 5 minutes
@@ -72,8 +127,8 @@ source("R_Folder/06_method_comparison.R")
 * Missingness analysis across biomarkers & demographics
 
 **Key Outputs**
-- `tables/sample_flowchart.csv`
-- `tables/missing_data_summary.csv`
+- `Tables/sample_flowchart.csv`
+- `Tables/missing_data_summary.csv`
 
 ### 2. ATN Framework Classification
 
@@ -82,23 +137,25 @@ source("R_Folder/06_method_comparison.R")
 **Cutoffs Applied:**
 | Biomarker | Threshold | Reference |
 |-----------|-----------|-----------|
-| Aβ42/40 ratio | < 0.067 | Nakamura et al. 2018 JAMA Neurol (PMID: 29613453) |
-| pTau181 | > 2.2 pg/mL | Karikari et al. 2020 Nat Med (PMID: 32123386) |
-| NfL | > 20 pg/mL | Mattsson-Carlgren et al. 2021 JAMA Neurol (PMID: 33433581) |
+| Aβ42/40 ratio | < 0.067 | Nakamura et al. 2018 *Nature* (PMID: 29420472) |
+| pTau181 | > 2.2 pg/mL | Thijssen et al. 2020 *Nat Med* (PMID: 32123386); source of the 2.2 pg/mL value to be confirmed |
+| NfL | > 20 pg/mL | Mattsson-Carlgren et al. 2021 *JAMA Neurol* (PMID: 33433581); to be verified |
 
 **Output:**
-- 8 ATN profiles (A±/T±/N±)
+- 8 ATN profiles (A±/T±/N±); participants missing one biomarker (38 people) get a profile with "NA" and are excluded from ATN comparisons
+
+**Assay limitation:** HRS measured Aβ42/40, NfL and GFAP in plasma on Quanterix Simoa (Neurology 4-Plex E) and pTau181 in serum (Simoa Advantage V2). The Aβ42/40 cutoff of 0.067 comes from an immunoprecipitation–mass spectrometry assay, so it does not transfer directly: the sample median (about 0.065) falls below it, which makes most participants A+. The quartile-cutoff sensitivity analysis (section 8) shows how much ATN groups depend on this choice.
 - Distribution tables
 - Demographics by ATN group (Table 1)
 
 **Key Files:**
-- `tables/atn_cutoff_references.csv`
-- `tables/atn_distribution.csv`
-- `tables/table1_demographics_by_atn.csv`
+- `Tables/atn_cutoff_references.csv`
+- `Tables/atn_distribution.csv`
+- `Tables/table1_demographics_by_atn.csv`
 
 ### 3. Biomarker Performance (ROC Analysis)
 
-**Models:** Logistic regression adjusted for age, sex, race, education
+**Models:** Logistic regression adjusted for age, sex, race/ethnicity (White, Black, Hispanic, other) and education, compared with a covariates-only model on the same participants to show what each biomarker adds
 
 **Outcome:** Dementia vs. Normal (excluding CIND)
 
@@ -113,9 +170,9 @@ source("R_Folder/06_method_comparison.R")
 - Test set performance metrics
 
 **Key Files:**
-- `figures/roc_*.png` (4 biomarkers)
-- `tables/roc_comparison.csv`
-- `tables/test_set_performance.csv`
+- `Figures/roc_*.png` (4 biomarkers)
+- `Tables/roc_comparison.csv`
+- `Tables/test_set_performance.csv`
 
 ### 4. Unsupervised Clustering
 
@@ -139,11 +196,11 @@ source("R_Folder/06_method_comparison.R")
 - Post-hoc pairwise comparisons (Wilcoxon + BH correction)
 
 **Key Files:**
-- `figures/elbow_plot.png`
-- `figures/nbclust_recommendation.png`
-- `figures/cluster_plot_pca.png`
-- `tables/table2_cluster_profiles.csv`
-- `tables/clustering_stability.csv`
+- `Figures/elbow_plot.png`
+- `Figures/nbclust_recommendation.png`
+- `Figures/cluster_plot_pca.png`
+- `Tables/table2_cluster_profiles.csv`
+- `Tables/clustering_stability.csv`
 
 ### 5. ATN-Cluster Alignment
 
@@ -157,8 +214,8 @@ source("R_Folder/06_method_comparison.R")
 - Stacked bar charts (ATN composition by cluster)
 
 **Key Files:**
-- `tables/atn_cluster_alignment.csv`
-- `figures/atn_cluster_heatmap.png`
+- `Tables/atn_cluster_alignment.csv`
+- `Figures/atn_cluster_heatmap.png`
 
 ### 6. Variational Autoencoder (VAE)
 
@@ -190,12 +247,12 @@ Total Loss = Reconstruction Loss (MSE) + KL Divergence
 - PCA vs VAE comparison
 
 **Files**
-- `results/encoder_model.h5`
-- `results/decoder_model.h5`
-- `results/latent_representations.RData`
-- `figures/vae_training_curves.png`
-- `figures/pca_vs_vae_comparison.png`
-- `figures/vae_latent_correlations.png`
+- `Results/encoder_model.h5`
+- `Results/decoder_model.h5`
+- `Results/latent_representations.RData`
+- `Figures/vae_training_curves.png`
+- `Figures/pca_vs_vae_comparison.png`
+- `Figures/vae_latent_correlations.png`
 
 ### 7. Nonlinear Visualization (UMAP + t‑SNE)
 **Purpose:** Reveal nonlinear structure in biomarker space
@@ -205,8 +262,8 @@ Total Loss = Reconstruction Loss (MSE) + KL Divergence
 - t‑SNE (perplexity = 30)
 
 **Files**
-- `figures/umap_clusters.png`
-- `figures/tsne_clusters.png`
+- `Figures/umap_clusters.png`
+- `Figures/tsne_clusters.png`
 
 ### 8. Sensitivity Analyses
 
@@ -218,9 +275,10 @@ Total Loss = Reconstruction Loss (MSE) + KL Divergence
 * Cluster robustness under resampling
 
 **Key Files:**
-- `tables/sensitivity_k_values.csv`
-- `figures/sensitivity_k_values.png`
-- `tables/sensitivity_vae_architectures.csv`
+- `Tables/sensitivity_k_selection.csv`
+- `Tables/sensitivity_atn_cutoffs_crosstab.csv`
+- `Tables/sensitivity_vae_architectures.csv`
+- `Tables/sensitivity_missing_data.csv`
 
 ### 9. Survey‑Weighted Analyses (HRS PVBSWGTR)
 
@@ -232,8 +290,8 @@ Total Loss = Reconstruction Loss (MSE) + KL Divergence
 * Weighted cognition by ATN
 
 **Files**
-- `tables/weighted_age_by_atn.csv`
-- `tables/weighted_cognition_by_atn.csv`
+- `Tables/weighted_age_by_atn.csv`
+- `Tables/weighted_cognition_by_atn.csv`
 
 ### 10. Comprehensive Method Comparison
 
@@ -252,7 +310,7 @@ Total Loss = Reconstruction Loss (MSE) + KL Divergence
 * Advantages & limitations
 
 **Files**
-- `tables/method_comparison_comprehensive.csv`
+- `Tables/method_comparison_comprehensive.csv`
 
 # 📝 Publications & Citations
 
@@ -284,18 +342,18 @@ GitHub repository: [Scalable Plasma Biomarker Phenotyping for Alzheimer's Diseas
 file.edit("AnalysisReport/analysis_report.Rmd")
 ```
 
-# Knit document (Ctrl+Shift+K) or:
+Knit the document (Ctrl+Shift+K) or:
 ```
 rmarkdown::render("AnalysisReport/analysis_report.Rmd")
 ```
 
-# Required R Packages
+### Required R Packages
 
 ```r
 install.packages(c(
 "dplyr", "tidyr", "ggplot2", "haven",
 "nnet", "pROC", "keras", "tensorflow",
-"DESeq2", "corrplot", "pheatmap",
+"corrplot", "pheatmap",
 
 "factoextra", "cluster", "GGally",
 "readr", "reshape2", "naniar",
@@ -306,12 +364,12 @@ install.packages(c(
 ))
 ```
 
-# Deep learning
+### Deep learning
 ```r
 install.packages(c("keras","tensorflow"))
 ```
 
-# Bioconductor
+### Bioconductor (optional, only for the transcriptomics scaffold)
 ```r
 if (!requireNamespace("BiocManager", quietly = TRUE))
   install.packages("BiocManager")
