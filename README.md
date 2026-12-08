@@ -121,7 +121,7 @@ The whole analysis is one R Markdown file, `AnalysisReport/analysis_report.Rmd`.
 **Input:** Raw HRS SAS files
 **Output:** Clean merged dataset with QC summaries
 * Merge biomarker, tracking, and cognition files using HHID_PN
-* Derive composite cognition score (0–27)
+* Derive composite cognition score (0-27)
 * Classify cognitive status: Normal / CIND / Dementia
 * Generate CONSORT‑style flowchart
 * Missingness analysis across biomarkers & demographics
@@ -144,7 +144,7 @@ The whole analysis is one R Markdown file, `AnalysisReport/analysis_report.Rmd`.
 **Output:**
 - 8 ATN profiles (A±/T±/N±); participants missing one biomarker (38 people) get a profile with "NA" and are excluded from ATN comparisons
 
-**Assay limitation:** HRS measured Aβ42/40, NfL and GFAP in plasma on Quanterix Simoa (Neurology 4-Plex E) and pTau181 in serum (Simoa Advantage V2). The Aβ42/40 cutoff of 0.067 comes from an immunoprecipitation–mass spectrometry assay, so it does not transfer directly: the sample median (about 0.065) falls below it, which makes most participants A+. The quartile-cutoff sensitivity analysis (section 8) shows how much ATN groups depend on this choice.
+**Assay limitation:** HRS measured Aβ42/40, NfL and GFAP in plasma on Quanterix Simoa (Neurology 4-Plex E) and pTau181 in serum (Simoa Advantage V2). The Aβ42/40 cutoff of 0.067 comes from an immunoprecipitation-mass spectrometry assay, so it does not transfer directly: the sample median (about 0.065) falls below it, which makes most participants A+. The quartile-cutoff sensitivity analysis (section 8) shows how much ATN groups depend on this choice.
 - Distribution tables
 - Demographics by ATN group (Table 1)
 
@@ -268,7 +268,7 @@ Total Loss = Reconstruction Loss (MSE) + KL Divergence
 ### 8. Sensitivity Analyses
 
 **Tests Conducted:**
-* Silhouette across K = 2–8
+* Silhouette across K = 2-8
 * Alternative ATN cutoffs (quartiles)
 * VAE latent dimensions = 2, 3, 4, 5
 * Missingness vs demographics
