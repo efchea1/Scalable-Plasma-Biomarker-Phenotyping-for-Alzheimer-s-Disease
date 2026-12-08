@@ -1,10 +1,11 @@
+# Run from the repository root (the folder that contains Data/, R_Folder/ and Results/).
 library(dplyr)
 library(factoextra)
 library(cluster)
 library(reshape2)
 library(ggplot2)
 
-load("C:/Users/emman/OneDrive/Desktop/Sithara_Work/AD_ATN/final_atn.RData")
+load("Results/final_atn.RData")
 
 df_clust <- final %>%
   select(HHID_PN, NfL, GFAP, AB42_40_ratio, pTau181_recode) %>%
@@ -40,4 +41,4 @@ ggplot(centroids_melt, aes(x = variable, y = value, fill = Cluster)) +
   theme_minimal()
 
 save(final, df_clust_scaled, km, cluster_profiles,
-     file = "C:/Users/emman/OneDrive/Desktop/Sithara_Work/AD_ATN/final_clustered.RData")
+     file = "Results/final_clustered.RData")

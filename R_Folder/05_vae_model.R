@@ -2,7 +2,7 @@ library(keras)
 library(tensorflow)
 library(ggplot2)
 
-load("data/final_clustered.RData")
+load("Results/final_clustered.RData")
 
 x <- df_clust_scaled
 input_dim <- ncol(x)
@@ -85,4 +85,4 @@ ggplot(latent, aes(z1, z2, color = ATN)) +
   geom_point(alpha = 0.6) +
   theme_minimal()
 
-save(latent, file = "results/vae_latent.RData")
+save(latent, file = "Results/vae_latent.RData")

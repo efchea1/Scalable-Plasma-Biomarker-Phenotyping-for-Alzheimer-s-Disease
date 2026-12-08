@@ -1,3 +1,4 @@
+# Run from the repository root (the folder that contains Data/, R_Folder/ and Results/).
 # ---- Libraries ----
 library(dplyr)
 library(tidyr)
@@ -7,9 +8,9 @@ library(readr)
 set.seed(123)
 
 # ---- Load HRS Biomarker + Cognition Data ----
-trk2020 <- read_sas("trk2020tr_r.sas7bdat")
-neurobiomarker <- read_sas("neurobiomarker_sithara.sas7bdat")
-cogimp <- read_sas("cogimp9220a_r.sas7bdat")
+trk2020 <- read_sas(file.path("Data", "trk2020tr_r.sas7bdat"))
+neurobiomarker <- read_sas(file.path("Data", "neurobiomarker_sithara.sas7bdat"))
+cogimp <- read_sas(file.path("Data", "cogimp9220a_r.sas7bdat"))
 
 # ---- Preprocess ----
 trk2020_sub <- trk2020 %>%
@@ -38,4 +39,21 @@ final <- neurobiomarker %>%
   inner_join(trk2020_sub, by = "HHID_PN") %>%
   inner_join(cogimp_sub, by = "HHID_PN")
 
-save(final, file = "data/final_preprocessed.RData")
+# ---- Demographic factors (HRS codes: GENDER 1 = male, 2 = female; HISPANIC 1-3 = Hispanic) ----
+final <- final %>%
+  mutate(
+    SEX = factor(as.numeric(GENDER), levels = c(1, 2), labels = c("Male", "Female")),
+    RACE_ETH = factor(
+      case_when(
+        as.numeric(HISPANIC) %in% c(1, 2, 3) ~ "Hispanic",
+        as.numeric(RACE) == 1 ~ "White",
+        as.numeric(RACE) == 2 ~ "Black",
+        TRUE ~ "Other"
+      ),
+      levels = c("White", "Black", "Hispanic", "Other")
+    )
+  )
+
+if (!dir.exists("Results")) dir.create("Results")
+
+save(final, file = "Results/final_preprocessed.RData")
