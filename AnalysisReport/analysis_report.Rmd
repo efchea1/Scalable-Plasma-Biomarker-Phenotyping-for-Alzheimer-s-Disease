@@ -5,6 +5,12 @@ date: "2024-06-29"
 output: html_document
 ---
 
+```{r setup, include=FALSE}
+# Run every chunk from the repository root, so Data/, Tables/, Figures/ and Results/
+# resolve the same way whether the report is knitted or run chunk by chunk.
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+```
+
 
 ```{r}
 # ---- Libraries ----
@@ -16,7 +22,7 @@ library(nnet)
 library(pROC)
 library(keras)
 library(tensorflow)
-library(DESeq2)
+# library(DESeq2)  # only needed for the commented transcriptomics scaffold at the end
 library(corrplot)
 library(pheatmap)
 library(factoextra)
@@ -38,17 +44,17 @@ library(survey)
 
 # Reproducibility
 set.seed(123)
+# TensorFlow keeps its own random state; without this the VAE results change between runs
+tensorflow::set_random_seed(123)
 
 # Create output directories
-if (!dir.exists("figures")) dir.create("figures")
-if (!dir.exists("results")) dir.create("results")
-if (!dir.exists("tables")) dir.create("tables")
+for (d in c("Figures", "Results", "Tables")) if (!dir.exists(d)) dir.create(d)
 
 ```
 
 
-```{r}
-# Install and load necessary libraries
+```{r eval=FALSE}
+# One-time setup, only for the optional transcriptomics scaffold (not run when knitting)
 if (!requireNamespace("BiocManager", quietly = TRUE))
     install.packages("BiocManager")
 BiocManager::install("DESeq2") # For differential expression analysis
@@ -59,9 +65,9 @@ BiocManager::install("DESeq2") # For differential expression analysis
 ```{r}
 # ---- Data Prep ----
 
-trk2020 <- read_sas("trk2020tr_r.sas7bdat")
-neurobiomarker <- read_sas("neurobiomarker_sithara.sas7bdat")
-cogimp <- read_sas("cogimp9220a_r.sas7bdat")
+trk2020 <- read_sas(file.path("Data", "trk2020tr_r.sas7bdat"))
+neurobiomarker <- read_sas(file.path("Data", "neurobiomarker_sithara.sas7bdat"))
+cogimp <- read_sas(file.path("Data", "cogimp9220a_r.sas7bdat"))
 
 # Document sample sizes for flowchart
 n_trk_initial <- nrow(trk2020)
@@ -98,19 +104,37 @@ final <- neurobiomarker %>%
 
 n_merged <- nrow(final)
 
+# ---- Demographic factors ----
+# GENDER, RACE and HISPANIC come from read_sas() as labelled numbers (GENDER 1 = male,
+# 2 = female; RACE 1 = White, 2 = Black, 7 = other; HISPANIC 1-3 = Hispanic, 5 = not).
+# Models and tables use these factors, never the raw codes.
+final <- final %>%
+  mutate(
+    SEX = factor(as.numeric(GENDER), levels = c(1, 2), labels = c("Male", "Female")),
+    RACE_ETH = factor(
+      case_when(
+        as.numeric(HISPANIC) %in% c(1, 2, 3) ~ "Hispanic",
+        as.numeric(RACE) == 1 ~ "White",
+        as.numeric(RACE) == 2 ~ "Black",
+        TRUE ~ "Other"
+      ),
+      levels = c("White", "Black", "Hispanic", "Other")
+    )
+  )
+
 # ---- Create CONSORT-style flowchart ----
+# Each row is a VBS participant count. (The earlier version listed the size of the whole
+# HRS cognition file, ~41,000 people, as if it were a step in this sample.)
 flowchart_data <- data.frame(
   Stage = c(
-    "Initial HRS 2016 Venous Blood Study participants",
-    "With biomarker measurements",
-    "With complete cognitive assessment",
+    "HRS 2016 Venous Blood Study participants with biomarkers",
+    "Excluded: no complete 2016 cognition score or tracker record",
     "Final analytical sample"
   ),
-  N = c(n_bio_initial, n_bio_initial, n_cog_complete, n_merged),
-  Excluded = c(0, 0, n_cog_initial - n_cog_complete, n_bio_initial - n_merged)
+  N = c(n_bio_initial, n_bio_initial - n_merged, n_merged)
 )
 
-write.csv(flowchart_data, "tables/sample_flowchart.csv", row.names = FALSE)
+write.csv(flowchart_data, "Tables/sample_flowchart.csv", row.names = FALSE)
 
 cat("\n=== SAMPLE FLOWCHART ===\n")
 print(flowchart_data)
@@ -133,20 +157,23 @@ final <- final %>%
 
 # LITERATURE-BASED CUTOFFS (Citation):
 # 
-# Aβ42/40 ratio < 0.067: Nakamura et al. (2018) JAMA Neurology
+# Aβ42/40 ratio < 0.067: Nakamura et al. (2018) Nature
 #   "High performance plasma amyloid-β biomarkers for Alzheimer's disease"
-#   PMID: 29613453
+#   PMID: 29420472
 # 
-# pTau181 > 2.2 pg/mL: Karikari et al. (2020) Nature Medicine  
-#   "Blood phosphorylated tau 181 as a biomarker for Alzheimer's disease"
-#   PMID: 32123386
+# pTau181 > 2.2 pg/mL: earlier versions cited "Karikari et al. 2020 Nat Med (PMID 32123386)",
+#   but PMID 32123386 is Thijssen et al. (2020) Nature Medicine, "Diagnostic value of plasma
+#   phosphorylated tau181 in Alzheimer's disease and frontotemporal lobar degeneration".
+#   Karikari et al. (2020) is in Lancet Neurology. TODO: confirm which paper reports 2.2 pg/mL.
 #
-# NfL > 20 pg/mL: Mattsson-Carlgren et al. (2021) JAMA Neurology
-#   "Plasma biomarker strategy for selecting patients with Alzheimer disease"
-#   PMID: 33433581
+# NfL > 20 pg/mL: Mattsson-Carlgren et al. (2021) JAMA Neurology, PMID 33433581
+#   TODO: citation not yet verified; check the PMID and that the paper reports 20 pg/mL.
 #
-# IMPORTANT: Verify these cutoffs match your assay platform
-# Different platforms (Simoa, Lumipulse, etc.) may have different cutoffs
+# ASSAY LIMITATION: HRS measured Aβ42/40, NfL and GFAP in plasma on Quanterix Simoa
+# (Neurology 4-Plex E) and pTau181 in SERUM (Simoa Advantage V2). The 0.067 cutoff comes
+# from immunoprecipitation-mass spectrometry, so it does not transfer directly: the sample
+# median Aβ42/40 (about 0.065) is below it, which makes most of the cohort A+. Results that
+# depend on A status should be read with the quartile-cutoff sensitivity analysis below.
 
 final <- final %>%
   mutate(
@@ -161,13 +188,13 @@ cutoff_refs <- data.frame(
   Biomarker = c("Aβ42/40 ratio", "pTau181", "NfL"),
   Cutoff = c("< 0.067", "> 2.2 pg/mL", "> 20 pg/mL"),
   Reference = c(
-    "Nakamura et al. 2018 JAMA Neurol (PMID: 29613453)",
-    "Karikari et al. 2020 Nat Med (PMID: 32123386)",
+    "Nakamura et al. 2018 Nature (PMID: 29420472)",
+    "Thijssen et al. 2020 Nat Med (PMID: 32123386)",
     "Mattsson-Carlgren et al. 2021 JAMA Neurol (PMID: 33433581)"
   )
 )
 
-write.csv(cutoff_refs, "tables/atn_cutoff_references.csv", row.names = FALSE)
+write.csv(cutoff_refs, "Tables/atn_cutoff_references.csv", row.names = FALSE)
 
 cat("\n=== ATN CUTOFF REFERENCES ===\n")
 print(cutoff_refs)
@@ -177,7 +204,7 @@ cat("\n")
 atn_dist <- as.data.frame(table(final$ATN))
 names(atn_dist) <- c("ATN_Profile", "N")
 atn_dist$Percent <- round(100 * atn_dist$N / sum(atn_dist$N), 1)
-write.csv(atn_dist, "tables/atn_distribution.csv", row.names = FALSE)
+write.csv(atn_dist, "Tables/atn_distribution.csv", row.names = FALSE)
 
 cat("\n=== ATN PROFILE DISTRIBUTION ===\n")
 print(atn_dist)
@@ -207,7 +234,7 @@ table1 <- final %>%
     n = n(),
     mean_age = mean(PAGE, na.rm = TRUE),
     sd_age = sd(PAGE, na.rm = TRUE),
-    female_pct = mean(GENDER == "Female", na.rm = TRUE) * 100,
+    female_pct = mean(SEX == "Female", na.rm = TRUE) * 100,
     mean_education = mean(SCHLYRS, na.rm = TRUE),
     sd_education = sd(SCHLYRS, na.rm = TRUE)
   )
@@ -215,7 +242,7 @@ table1 <- final %>%
 knitr::kable(table1, digits = 1, 
              caption = "Table 1. Cohort Characteristics by ATN Group")
 
-write.csv(table1, "tables/table1_demographics_by_atn.csv", row.names = FALSE)
+write.csv(table1, "Tables/table1_demographics_by_atn.csv", row.names = FALSE)
 
 # Biomarker summary: mean, sd, median, IQR
 biomarker_summary_full <- final %>%
@@ -244,7 +271,7 @@ biomarker_summary_full <- final %>%
 knitr::kable(biomarker_summary_full, digits = 2,
              caption = "Biomarker Summary: Mean, SD, Median, IQR")
 
-write.csv(biomarker_summary_full, "tables/biomarker_summary.csv", row.names = FALSE)
+write.csv(biomarker_summary_full, "Tables/biomarker_summary.csv", row.names = FALSE)
 
 # Violin plots for biomarkers (log scale for better visualization)
 biomarkers_long <- final %>%
@@ -281,7 +308,7 @@ g <- ggplot(biomarkers_long, aes(x = Biomarker, y = Value, fill = Biomarker)) +
   ) +
   scale_fill_brewer(palette = "Set2")
 
-ggsave("figures/biomarker_violin_plot.png", g, width = 10, height = 6, dpi = 300)
+ggsave("Figures/biomarker_violin_plot.png", g, width = 10, height = 6, dpi = 300)
 
 # Missingness analysis
 missing_summary <- final %>%
@@ -293,7 +320,7 @@ missing_summary <- final %>%
   pivot_longer(everything(), names_to = "Variable", values_to = "Missing_N") %>%
   mutate(Missing_Percent = round(100 * Missing_N / nrow(final), 1))
 
-write.csv(missing_summary, "tables/missing_data_summary.csv", row.names = FALSE)
+write.csv(missing_summary, "Tables/missing_data_summary.csv", row.names = FALSE)
 
 # Helper to format p-values
 format_p <- function(p) {
@@ -312,11 +339,11 @@ format_p <- function(p) {
 kw_age <- kruskal.test(PAGE ~ ATN, data = final)
 
 # Gender: Chi-square or Fisher
-tab_gender <- table(final$ATN, final$GENDER)
+tab_gender <- table(final$ATN, final$SEX)
 chi_gender <- chisq.test(tab_gender, simulate.p.value = TRUE, B = 10000)
 
 # Race: Chi-square or Fisher
-tab_race <- table(final$ATN, final$RACE)
+tab_race <- table(final$ATN, final$RACE_ETH)
 chi_race <- chisq.test(tab_race, simulate.p.value = TRUE, B = 10000)
 
 # Education
@@ -344,7 +371,7 @@ table1_p <- data.frame(
 knitr::kable(table1_p, 
              caption = "Table 1a. Demographics by ATN: Statistical Tests (Benjamini-Hochberg corrected)")
 
-write.csv(table1_p, "tables/table1a_demographics_pvalues.csv", row.names = FALSE)
+write.csv(table1_p, "Tables/table1a_demographics_pvalues.csv", row.names = FALSE)
 
 # Table 3: Cognition by ATN
 table3 <- final %>%
@@ -363,7 +390,7 @@ table3 <- final %>%
 knitr::kable(table3, digits = 1,
              caption = "Table 3. Cognitive Performance by ATN Group")
 
-write.csv(table3, "tables/table3_cognition_by_atn.csv", row.names = FALSE)
+write.csv(table3, "Tables/table3_cognition_by_atn.csv", row.names = FALSE)
 
 # Table 3a: Cognition p-value
 kw_cog <- kruskal.test(Dementia_Score_Imputed_2016 ~ ATN, data = final)
@@ -384,11 +411,11 @@ table3_p <- data.frame(
 knitr::kable(table3_p, 
              caption = "Table 3a. Cognition by ATN: Overall Test")
 
-write.csv(table3_p, "tables/table3a_cognition_pvalue.csv", row.names = FALSE)
+write.csv(table3_p, "Tables/table3a_cognition_pvalue.csv", row.names = FALSE)
 
 # Save pairwise results
 pairwise_mat <- as.data.frame(pairwise_cog$p.value)
-write.csv(pairwise_mat, "tables/table3b_cognition_pairwise.csv")
+write.csv(pairwise_mat, "Tables/table3b_cognition_pairwise.csv")
 ```
 
 
@@ -416,11 +443,11 @@ design <- svydesign(
 
 # Weighted mean age by ATN
 weighted_age <- svyby(~PAGE, ~ATN, design, svymean, na.rm = TRUE)
-write.csv(weighted_age, "tables/weighted_age_by_atn.csv", row.names = FALSE)
+write.csv(weighted_age, "Tables/weighted_age_by_atn.csv", row.names = FALSE)
 
 # Weighted cognition
 weighted_cog <- svyby(~Dementia_Score_Imputed_2016, ~ATN, design, svymean, na.rm = TRUE)
-write.csv(weighted_cog, "tables/weighted_cognition_by_atn.csv", row.names = FALSE)
+write.csv(weighted_cog, "Tables/weighted_cognition_by_atn.csv", row.names = FALSE)
 
 
 ```
@@ -430,24 +457,32 @@ write.csv(weighted_cog, "tables/weighted_cognition_by_atn.csv", row.names = FALS
 
 ```{r}
 # ---- ROC ANALYSIS ----
+covariates <- "PAGE + SEX + RACE_ETH + SCHLYRS"
+
 run_roc <- function(data, biomarker, outcome = "Dementia_IMP_2016",
                     case = "Dementia", control = "Normal") {
 
-  vars <- c(outcome, biomarker, "PAGE", "GENDER", "RACE", "SCHLYRS")
+  vars <- c(outcome, biomarker, "PAGE", "SEX", "RACE_ETH", "SCHLYRS")
   df <- data[, vars] %>% na.omit()
   df <- df[df[[outcome]] %in% c(case, control), ]
   df[[outcome]] <- factor(df[[outcome]], levels = c(control, case))
 
-  fit <- glm(as.formula(paste(outcome, "~", biomarker,
-                              "+ PAGE + GENDER + RACE + SCHLYRS")),
+  fit <- glm(as.formula(paste(outcome, "~", biomarker, "+", covariates)),
              data = df, family = "binomial")
+  # Same rows, covariates only: the biomarker's value is the gain over this model
+  fit_base <- glm(as.formula(paste(outcome, "~", covariates)),
+                  data = df, family = "binomial")
 
-  pi_hat <- predict(fit, type = "response")
+  roc_obj  <- roc(df[[outcome]], predict(fit, type = "response"),
+                  levels = c(control, case), direction = "<")
+  roc_base <- roc(df[[outcome]], predict(fit_base, type = "response"),
+                  levels = c(control, case), direction = "<")
+  delta_test <- roc.test(roc_obj, roc_base, method = "delong", paired = TRUE)
 
-  roc_obj <- roc(df[[outcome]], pi_hat, levels = c(control, case), direction = "<")
-  auc_val <- auc(roc_obj)
-
-  list(model = fit, roc = roc_obj, auc = auc_val, data = df)
+  list(model = fit, roc = roc_obj, auc = auc(roc_obj), data = df,
+       base_auc = auc(roc_base),
+       delta_auc = as.numeric(auc(roc_obj) - auc(roc_base)),
+       delta_p = delta_test$p.value)
 }
 
 biomarkers <- c("log_NfL", "log_GFAP", "log_AB42_40_ratio", "log_pTau181_recode")
@@ -466,7 +501,10 @@ roc_comparison <- data.frame(
     ci <- ci.auc(x$roc, method = "delong")
     round(ci[3], 3)
   }),
-  N = sapply(roc_results, function(x) nrow(x$data))
+  N = sapply(roc_results, function(x) nrow(x$data)),
+  Covariates_only_AUC = sapply(roc_results, function(x) round(x$base_auc, 3)),
+  Delta_AUC = sapply(roc_results, function(x) round(x$delta_auc, 3)),
+  Delta_p_DeLong = sapply(roc_results, function(x) signif(x$delta_p, 3))
 )
 
 roc_comparison$CI_95 <- paste0("(", roc_comparison$CI_lower, "-", 
@@ -475,7 +513,7 @@ roc_comparison$CI_95 <- paste0("(", roc_comparison$CI_lower, "-",
 knitr::kable(roc_comparison[, c("Biomarker", "AUC", "CI_95", "N")],
              caption = "ROC Analysis: Predictive Performance for Dementia vs. Normal")
 
-write.csv(roc_comparison, "tables/roc_comparison.csv", row.names = FALSE)
+write.csv(roc_comparison, "Tables/roc_comparison.csv", row.names = FALSE)
 
 # ---- ROC PLOTTING ----
 biomarker_labels <- c(
@@ -527,7 +565,7 @@ for (b in biomarkers) {
     theme_bw(base_size = 14) +
     theme(plot.title = element_text(face = "bold"))
 
-  ggsave(paste0("figures/roc_", b, ".png"), g, width = 8, height = 6, dpi = 300)
+  ggsave(paste0("Figures/roc_", b, ".png"), g, width = 8, height = 6, dpi = 300)
 }
 
 ```
@@ -582,13 +620,13 @@ nb_summary <- data.frame(
   Number_of_Indices = as.numeric(freq_full)
 )
 
-write.csv(nb_summary, "tables/nbclust_summary.csv", row.names = FALSE)
+write.csv(nb_summary, "Tables/nbclust_summary.csv", row.names = FALSE)
 
 recommended_k <- as.numeric(names(freq_table)[which.max(freq_table)])
 cat("\nRecommended number of clusters:", recommended_k, "\n")
 
 # --- Save plot ---
-png("figures/nbclust_recommendation.png", width = 1200, height = 900)
+png("Figures/nbclust_recommendation.png", width = 1200, height = 900)
 barplot(freq_full,
         names.arg = all_k,
         xlab = "Number of Clusters",
@@ -620,7 +658,7 @@ cluster_metrics <- data.frame(
   Mean_Silhouette = sil_values
 )
 
-write.csv(cluster_metrics, "tables/cluster_selection_metrics.csv", row.names = FALSE)
+write.csv(cluster_metrics, "Tables/cluster_selection_metrics.csv", row.names = FALSE)
 
 # Elbow plot
 p_elbow <- ggplot(cluster_metrics, aes(x = K, y = WSS)) +
@@ -640,7 +678,7 @@ p_elbow <- ggplot(cluster_metrics, aes(x = K, y = WSS)) +
     axis.title = element_text(face = "bold")
   )
 
-ggsave("figures/elbow_plot.png", p_elbow, width = 10, height = 6, dpi = 300)
+ggsave("Figures/elbow_plot.png", p_elbow, width = 10, height = 6, dpi = 300)
 
 # Silhouette plot
 p_sil <- ggplot(cluster_metrics[-1,], aes(x = K, y = Mean_Silhouette)) +
@@ -658,7 +696,7 @@ p_sil <- ggplot(cluster_metrics[-1,], aes(x = K, y = Mean_Silhouette)) +
     axis.title = element_text(face = "bold")
   )
 
-ggsave("figures/silhouette_by_k.png", p_sil, width = 10, height = 6, dpi = 300)
+ggsave("Figures/silhouette_by_k.png", p_sil, width = 10, height = 6, dpi = 300)
 
 # ---- DECISION: Use k=4 based on elbow method and NbClust ----
 # (You can change this based on your results)
@@ -714,13 +752,13 @@ stab_results <- data.frame(
   Jaccard = round(bootstab$bootmean, 3)
 )
 
-write.csv(stab_results, "tables/cluster_stability_bootstrap.csv", row.names = FALSE)
+write.csv(stab_results, "Tables/cluster_stability_bootstrap.csv", row.names = FALSE)
 
 cat("Cluster stability (Jaccard):\n")
 print(stab_results)
 
 # Save plot
-png("figures/cluster_stability_jaccard.png", width = 900, height = 600)
+png("Figures/cluster_stability_jaccard.png", width = 900, height = 600)
 barplot(
   stab_results$Jaccard,
   names.arg = stab_results$Cluster,
@@ -757,7 +795,7 @@ sil_plot <- fviz_silhouette(sil) +
     axis.title = element_text(face = "bold")
   )
 
-ggsave("figures/silhouette_plot.png", sil_plot, width = 10, height = 6, dpi = 300)
+ggsave("Figures/silhouette_plot.png", sil_plot, width = 10, height = 6, dpi = 300)
 
 # Merge clusters back to main dataset
 final <- final %>%
@@ -779,12 +817,14 @@ table2_detailed <- final %>%
   filter(!is.na(Cluster)) %>%
   group_by(Cluster) %>%
   summarise(
-    N = n(),
+    # Named n_participants, not N: a column called N here would hide the ATN N column
+    # below, and Pct_N_pos would compare the count to "N+" (always 0).
+    n_participants = n(),
     
     # Demographics
     Mean_Age = mean(PAGE, na.rm = TRUE),
     SD_Age = sd(PAGE, na.rm = TRUE),
-    Pct_Female = mean(GENDER == "Female", na.rm = TRUE) * 100,
+    Pct_Female = mean(SEX == "Female", na.rm = TRUE) * 100,
     Mean_Education = mean(SCHLYRS, na.rm = TRUE),
     
     # Biomarkers (median and IQR for skewed distributions)
@@ -818,7 +858,7 @@ table2_detailed <- final %>%
 knitr::kable(table2_detailed, digits = 1,
              caption = "Table 2. Comprehensive Cluster Characterization")
 
-write.csv(table2_detailed, "tables/table2_cluster_profiles.csv", row.names = FALSE)
+write.csv(table2_detailed, "Tables/table2_cluster_profiles.csv", row.names = FALSE)
 
 # ---- Statistical Tests: Biomarkers by Cluster ----
 p_vals_bio <- c(
@@ -842,7 +882,7 @@ table2a_biomarkers <- data.frame(
 knitr::kable(table2a_biomarkers,
              caption = "Table 2a. Biomarkers by Cluster: Statistical Tests")
 
-write.csv(table2a_biomarkers, "tables/table2a_biomarker_tests.csv", row.names = FALSE)
+write.csv(table2a_biomarkers, "Tables/table2a_biomarker_tests.csv", row.names = FALSE)
 
 # Post-hoc pairwise comparisons for significant biomarkers
 if (any(p_vals_bio_adj < 0.05)) {
@@ -856,7 +896,7 @@ if (any(p_vals_bio_adj < 0.05)) {
     
     # Save
     write.csv(as.data.frame(pw$p.value), 
-              paste0("tables/pairwise_", bio, "_by_cluster.csv"))
+              paste0("Tables/pairwise_", bio, "_by_cluster.csv"))
   }
 }
 
@@ -884,7 +924,7 @@ p_cluster <- fviz_cluster(
     axis.title = element_text(face = "bold")
   )
 
-ggsave("figures/cluster_plot_pca.png", p_cluster, width = 10, height = 8, dpi = 300)
+ggsave("Figures/cluster_plot_pca.png", p_cluster, width = 10, height = 8, dpi = 300)
 
 
 # ---- UMAP and t-SNE Visualization ----
@@ -905,7 +945,7 @@ p_umap <- ggplot(umap_df, aes(UMAP1, UMAP2, color = Cluster)) +
   theme_bw(base_size = 14) +
   labs(title = "UMAP Projection of Biomarker Space")
 
-ggsave("figures/umap_clusters.png", p_umap, width = 8, height = 6, dpi = 300)
+ggsave("Figures/umap_clusters.png", p_umap, width = 8, height = 6, dpi = 300)
 
 # t-SNE
 set.seed(123)
@@ -921,7 +961,7 @@ p_tsne <- ggplot(tsne_df, aes(tSNE1, tSNE2, color = Cluster)) +
   theme_bw(base_size = 14) +
   labs(title = "t-SNE Projection of Biomarker Space")
 
-ggsave("figures/tsne_clusters.png", p_tsne, width = 8, height = 6, dpi = 300)
+ggsave("Figures/tsne_clusters.png", p_tsne, width = 8, height = 6, dpi = 300)
 
 
 # Cluster centroids heatmap
@@ -952,7 +992,7 @@ p_centroids <- ggplot(centroids_melt, aes(x = variable, y = Cluster, fill = valu
     axis.text.x = element_text(angle = 45, hjust = 1)
   )
 
-ggsave("figures/cluster_centroids_heatmap.png", p_centroids, 
+ggsave("Figures/cluster_centroids_heatmap.png", p_centroids, 
        width = 8, height = 6, dpi = 300)
 
 # Boxplots: biomarkers by cluster
@@ -975,7 +1015,7 @@ p_boxes <- ggplot(bio_long, aes(x = Cluster, y = Value, fill = Cluster)) +
     legend.position = "none"
   )
 
-ggsave("figures/biomarkers_by_cluster_boxplots.png", p_boxes,
+ggsave("Figures/biomarkers_by_cluster_boxplots.png", p_boxes,
        width = 10, height = 8, dpi = 300)
 ```
 
@@ -1027,7 +1067,7 @@ alignment_summary <- data.frame(
   P_value = c(NA, NA, format_p(chi_atn_cluster$p.value))
 )
 
-write.csv(alignment_summary, "tables/atn_cluster_alignment.csv", row.names = FALSE)
+write.csv(alignment_summary, "Tables/atn_cluster_alignment.csv", row.names = FALSE)
 
 # Contingency heatmap
 ct_df <- as.data.frame(cont_table)
@@ -1049,7 +1089,7 @@ p_heat <- ggplot(ct_df, aes(x = Cluster, y = ATN, fill = Count)) +
     axis.text.y = element_text(size = 10)
   )
 
-ggsave("figures/atn_cluster_heatmap.png", p_heat, width = 10, height = 8, dpi = 300)
+ggsave("Figures/atn_cluster_heatmap.png", p_heat, width = 10, height = 8, dpi = 300)
 
 # Stacked bar chart: ATN composition by cluster
 ct_pct <- ct_df %>%
@@ -1070,7 +1110,7 @@ p_stack <- ggplot(ct_pct, aes(x = Cluster, y = Percent, fill = ATN)) +
   theme_bw(base_size = 14) +
   theme(plot.title = element_text(face = "bold"))
 
-ggsave("figures/atn_by_cluster_stacked.png", p_stack, width = 10, height = 6, dpi = 300)
+ggsave("Figures/atn_by_cluster_stacked.png", p_stack, width = 10, height = 6, dpi = 300)
 ```
 
 ### VAE with PCA Comparison
@@ -1179,8 +1219,8 @@ history <- vae_model %>% fit(
 # Save models
 vae_model$encoder %>% compile(optimizer = "adam", loss = "mse")
 vae_model$decoder %>% compile(optimizer = "adam", loss = "mse")
-save_model_hdf5(vae_model$encoder, "results/encoder_model.h5")
-save_model_hdf5(vae_model$decoder, "results/decoder_model.h5")
+save_model_hdf5(vae_model$encoder, "Results/encoder_model.h5")
+save_model_hdf5(vae_model$decoder, "Results/decoder_model.h5")
 
 # Extract latent representations
 encoded_means <- predict(vae_model$encoder, x)[[1]]
@@ -1207,9 +1247,9 @@ try({
 
   shap_values <- explainer$shap_values(x_np[1:500, ])
 
-  saveRDS(shap_values, "results/vae_shap_values.rds")
+  saveRDS(shap_values, "Results/vae_shap_values.rds")
 
-  png("figures/vae_shap_summary.png", width = 1200, height = 900)
+  png("Figures/vae_shap_summary.png", width = 1200, height = 900)
   shap$summary_plot(shap_values, x_np[1:500, ])
   dev.off()
 
@@ -1257,7 +1297,7 @@ cat("\n=== DIMENSIONALITY REDUCTION COMPARISON ===\n")
 print(comparison_metrics)
 cat("\n")
 
-write.csv(comparison_metrics, "tables/dimensionality_reduction_comparison.csv", 
+write.csv(comparison_metrics, "Tables/dimensionality_reduction_comparison.csv", 
           row.names = FALSE)
 
 # ---- Side-by-side Visualization ----
@@ -1282,7 +1322,7 @@ p2 <- ggplot(latent_vae, aes(x = z1, y = z2, color = ATN)) +
 p_combined <- grid.arrange(p1, p2, ncol = 2, 
                            top = "Dimensionality Reduction Comparison: PCA vs VAE")
 
-ggsave("figures/pca_vs_vae_comparison.png", p_combined, 
+ggsave("Figures/pca_vs_vae_comparison.png", p_combined, 
        width = 14, height = 6, dpi = 300)
 
 # By cluster
@@ -1297,7 +1337,7 @@ p4 <- ggplot(latent_vae, aes(x = z1, y = z2, color = Cluster)) +
   theme_bw(base_size = 12)
 
 p_combined_cluster <- grid.arrange(p3, p4, ncol = 2)
-ggsave("figures/pca_vs_vae_by_cluster.png", p_combined_cluster,
+ggsave("Figures/pca_vs_vae_by_cluster.png", p_combined_cluster,
        width = 14, height = 6, dpi = 300)
 
 # ---- VAE Validation ----
@@ -1319,10 +1359,10 @@ cat("\n=== LATENT DIMENSION CORRELATIONS ===\n")
 print(round(corr_matrix, 3))
 cat("\n")
 
-write.csv(round(corr_matrix, 3), "tables/vae_latent_correlations.csv")
+write.csv(round(corr_matrix, 3), "Tables/vae_latent_correlations.csv")
 
 # Heatmap
-png("figures/vae_latent_correlations.png", width = 800, height = 600)
+png("Figures/vae_latent_correlations.png", width = 800, height = 600)
 corrplot(corr_matrix, method = "color", type = "upper", 
          tl.col = "black", tl.srt = 45,
          title = "Correlations: VAE Latents vs Biomarkers",
@@ -1337,7 +1377,7 @@ loss_df <- data.frame(
   kl_loss = history$metrics$kl_loss
 )
 
-write.csv(loss_df, "tables/vae_training_history.csv", row.names = FALSE)
+write.csv(loss_df, "Tables/vae_training_history.csv", row.names = FALSE)
 
 loss_melt <- reshape2::melt(loss_df, id.vars = "epoch")
 
@@ -1355,11 +1395,11 @@ p_training <- ggplot(loss_melt, aes(x = epoch, y = value, color = variable)) +
     legend.position = "none"
   )
 
-ggsave("figures/vae_training_curves.png", p_training, 
+ggsave("Figures/vae_training_curves.png", p_training, 
        width = 8, height = 10, dpi = 300)
 
 # Save latent representations
-save(latent_vae, latent_pca, file = "results/latent_representations.RData")
+save(latent_vae, latent_pca, file = "Results/latent_representations.RData")
 ```
 
 
@@ -1382,7 +1422,7 @@ cat("Test set size:", nrow(test), "\n\n")
 eval_roc_on_test <- function(train, test, biomarker, 
                              outcome = "Dementia_IMP_2016", 
                              case = "Dementia", control = "Normal") {
-  vars <- c(outcome, biomarker, "PAGE", "GENDER", "RACE", "SCHLYRS")
+  vars <- c(outcome, biomarker, "PAGE", "SEX", "RACE_ETH", "SCHLYRS")
   tr <- train[, vars] %>% na.omit()
   te <- test[, vars] %>% na.omit()
   tr <- tr[tr[[outcome]] %in% c(case, control), ]
@@ -1390,16 +1430,21 @@ eval_roc_on_test <- function(train, test, biomarker,
   tr[[outcome]] <- factor(tr[[outcome]], levels = c(control, case))
   te[[outcome]] <- factor(te[[outcome]], levels = c(control, case))
   
-  fit <- glm(as.formula(paste(outcome, "~", biomarker, 
-                              "+ PAGE + GENDER + RACE + SCHLYRS")), 
+  fit <- glm(as.formula(paste(outcome, "~", biomarker, "+", covariates)), 
              data = tr, family = "binomial")
+  fit_base <- glm(as.formula(paste(outcome, "~", covariates)),
+                  data = tr, family = "binomial")
   
-  pi_hat <- predict(fit, newdata = te, type = "response")
-  
-  roc_obj <- pROC::roc(te[[outcome]], pi_hat, 
+  roc_obj <- pROC::roc(te[[outcome]], predict(fit, newdata = te, type = "response"), 
                        levels = c(control, case), direction = "<")
+  roc_base <- pROC::roc(te[[outcome]], predict(fit_base, newdata = te, type = "response"),
+                        levels = c(control, case), direction = "<")
+  delta_test <- pROC::roc.test(roc_obj, roc_base, method = "delong", paired = TRUE)
   
-  list(roc = roc_obj, auc = pROC::auc(roc_obj), n = nrow(te))
+  list(roc = roc_obj, auc = pROC::auc(roc_obj), n = nrow(te),
+       base_auc = pROC::auc(roc_base),
+       delta_auc = as.numeric(pROC::auc(roc_obj) - pROC::auc(roc_base)),
+       delta_p = delta_test$p.value)
 }
 
 roc_test_results <- lapply(biomarkers, function(b) eval_roc_on_test(train, test, b))
@@ -1409,14 +1454,17 @@ names(roc_test_results) <- biomarkers
 test_performance <- data.frame(
   Biomarker = c("NfL", "GFAP", "Aβ42/40", "pTau181"),
   Test_AUC = sapply(roc_test_results, function(x) round(x$auc, 3)),
-  Test_N = sapply(roc_test_results, function(x) x$n)
+  Test_N = sapply(roc_test_results, function(x) x$n),
+  Test_covariates_only_AUC = sapply(roc_test_results, function(x) round(x$base_auc, 3)),
+  Test_Delta_AUC = sapply(roc_test_results, function(x) round(x$delta_auc, 3)),
+  Test_Delta_p_DeLong = sapply(roc_test_results, function(x) signif(x$delta_p, 3))
 )
 
 cat("\n=== TEST SET PERFORMANCE ===\n")
 print(test_performance)
 cat("\n")
 
-write.csv(test_performance, "tables/test_set_performance.csv", row.names = FALSE)
+write.csv(test_performance, "Tables/test_set_performance.csv", row.names = FALSE)
 
 # Bar plot
 p_test_auc <- ggplot(test_performance, aes(x = Biomarker, y = Test_AUC, fill = Biomarker)) +
@@ -1435,7 +1483,7 @@ p_test_auc <- ggplot(test_performance, aes(x = Biomarker, y = Test_AUC, fill = B
     legend.position = "none"
   )
 
-ggsave("figures/test_auc_bars.png", p_test_auc, width = 8, height = 6, dpi = 300)
+ggsave("Figures/test_auc_bars.png", p_test_auc, width = 8, height = 6, dpi = 300)
 
 # ---- Clustering Stability ----
 cat("\nAssessing clustering stability (50 bootstrap iterations)...\n")
@@ -1472,7 +1520,7 @@ cat("\n=== CLUSTERING STABILITY (Bootstrap ARI) ===\n")
 print(stability_summary)
 cat("\n")
 
-write.csv(stability_summary, "tables/clustering_stability.csv", row.names = FALSE)
+write.csv(stability_summary, "Tables/clustering_stability.csv", row.names = FALSE)
 
 # Histogram
 ari_df <- data.frame(ARI = ari_scores)
@@ -1493,7 +1541,7 @@ p_stability <- ggplot(ari_df, aes(x = ARI)) +
   theme_bw(base_size = 14) +
   theme(plot.title = element_text(face = "bold"))
 
-ggsave("figures/cluster_stability_ari.png", p_stability, width = 10, height = 6, dpi = 300)
+ggsave("Figures/cluster_stability_ari.png", p_stability, width = 10, height = 6, dpi = 300)
 ```
 
 
@@ -1533,7 +1581,7 @@ cat("    NMI =", round(nmi_atn, 3), "\n\n")
 # Crosstab
 atn_crosstab <- table(atn_comparison$ATN, atn_comparison$ATN_q)
 write.csv(as.data.frame.matrix(atn_crosstab), 
-          "tables/sensitivity_atn_cutoffs_crosstab.csv")
+          "Tables/sensitivity_atn_cutoffs_crosstab.csv")
 ```
 
 
@@ -1609,7 +1657,7 @@ cat("\n  VAE Architecture Comparison:\n")
 print(vae_comparison)
 cat("\n")
 
-write.csv(vae_comparison, "tables/sensitivity_vae_architectures.csv", row.names = FALSE)
+write.csv(vae_comparison, "Tables/sensitivity_vae_architectures.csv", row.names = FALSE)
 
 # Plot
 vae_comp_melt <- reshape2::melt(vae_comparison, id.vars = "Latent_Dim")
@@ -1628,7 +1676,7 @@ p_vae_sens <- ggplot(vae_comp_melt, aes(x = factor(Latent_Dim), y = value,
   theme_bw(base_size = 14) +
   theme(plot.title = element_text(face = "bold"))
 
-ggsave("figures/sensitivity_vae_architectures.png", p_vae_sens, 
+ggsave("Figures/sensitivity_vae_architectures.png", p_vae_sens, 
        width = 10, height = 6, dpi = 300)
 ```
 
@@ -1661,7 +1709,7 @@ cat("\n  Clustering Solutions Comparison:\n")
 print(k_comparison)
 cat("\n")
 
-write.csv(k_comparison, "tables/sensitivity_k_selection.csv", row.names = FALSE)
+write.csv(k_comparison, "Tables/sensitivity_k_selection.csv", row.names = FALSE)
 ```
 
 
@@ -1694,7 +1742,7 @@ cat("\n  Missing Data Summary:\n")
 print(missing_summary)
 cat("\n")
 
-write.csv(missing_summary, "tables/sensitivity_missing_data.csv", row.names = FALSE)
+write.csv(missing_summary, "Tables/sensitivity_missing_data.csv", row.names = FALSE)
 
 # Check if missingness is related to demographics/outcomes
 missing_pattern_test <- missing_pattern %>%
@@ -1702,11 +1750,11 @@ missing_pattern_test <- missing_pattern %>%
   summarise(
     N = n(),
     Mean_Age = mean(PAGE, na.rm = TRUE),
-    Pct_Female = mean(GENDER == "Female", na.rm = TRUE) * 100,
+    Pct_Female = mean(SEX == "Female", na.rm = TRUE) * 100,
     Mean_Cog = mean(Dementia_Score_Imputed_2016, na.rm = TRUE)
   )
 
-write.csv(missing_pattern_test, "tables/sensitivity_missing_by_demographics.csv", 
+write.csv(missing_pattern_test, "Tables/sensitivity_missing_by_demographics.csv", 
           row.names = FALSE)
 ```
 
@@ -1738,7 +1786,7 @@ sensitivity_summary <- data.frame(
 knitr::kable(sensitivity_summary, 
              caption = "Summary of Sensitivity Analyses")
 
-write.csv(sensitivity_summary, "tables/sensitivity_analyses_summary.csv", 
+write.csv(sensitivity_summary, "Tables/sensitivity_analyses_summary.csv", 
           row.names = FALSE)
 
 cat("\n=== SENSITIVITY ANALYSES COMPLETE ===\n\n")
@@ -1812,7 +1860,7 @@ method_comparison <- data.frame(
 knitr::kable(method_comparison, 
              caption = "Comprehensive Comparison of Classification Approaches")
 
-write.csv(method_comparison, "tables/method_comparison_comprehensive.csv", 
+write.csv(method_comparison, "Tables/method_comparison_comprehensive.csv", 
           row.names = FALSE)
 ```
 
@@ -1857,7 +1905,7 @@ agreement_matrix <- data.frame(
 knitr::kable(agreement_matrix, digits = 3,
              caption = "Agreement Between Classification Methods")
 
-write.csv(agreement_matrix, "tables/method_agreement_matrix.csv", row.names = FALSE)
+write.csv(agreement_matrix, "Tables/method_agreement_matrix.csv", row.names = FALSE)
 
 cat("\n=== METHOD COMPARISON COMPLETE ===\n\n")
 ```
@@ -1950,13 +1998,13 @@ summary_report <- list(
   nmi_atn_cluster = nmi_val,
   best_biomarker = test_performance$Biomarker[which.max(test_performance$Test_AUC)],
   best_auc = max(test_performance$Test_AUC),
-  clustering_stability = mean(ari_scores),
+  clustering_stability_mean_ari_bootstrap = mean(ari_scores),
   pca_variance = sum(var_pca),
   vae_silhouette = mean_sil_vae,
   pca_silhouette = mean_sil_pca
 )
 
-saveRDS(summary_report, "results/analysis_summary.rds")
+saveRDS(summary_report, "Results/analysis_summary.rds")
 
 # Create a summary table
 final_summary_table <- data.frame(
@@ -1964,7 +2012,7 @@ final_summary_table <- data.frame(
   Value = unlist(summary_report)
 )
 
-write.csv(final_summary_table, "tables/analysis_summary.csv", row.names = FALSE)
+write.csv(final_summary_table, "Tables/analysis_summary.csv", row.names = FALSE)
 ```
 
 
