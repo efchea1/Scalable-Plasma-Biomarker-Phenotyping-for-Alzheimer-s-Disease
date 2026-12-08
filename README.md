@@ -377,7 +377,7 @@ BiocManager::install("DESeq2")
 ```
 
 # License
-This project is released under the MIT License. See the LICENSE file for details.
+This project's code is released under the MIT License. See the [LICENSE](LICENSE) file for details. The HRS data are not included and are governed by the HRS data use terms.
 
 # 🤝 Connect
 - **LinkedIn:** https://linkedin.com/in/emmanuel-fle-chea  
